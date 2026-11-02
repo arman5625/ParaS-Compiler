@@ -1,0 +1,28 @@
+#!/bin/bash
+# parascc for Kokkos' SYCL backend (LAMMPS KOKKOS package).
+# Kokkos passes DPC++ (icpx) options: -fsycl, -fsycl-*, -fno-sycl-*,
+# -Xsycl-target-backend <arg>. parascc compiles SYCL without them, so they
+# are dropped. On the CPU backend every compile also gets
+# sycl/paras_kokkos_compat.hpp first (see that header).
+# Device: PARAS_KK_DEVICE, e.g. cuda:sm_70 or hip:gfx942 (empty: CPU).
+# Extra parascc options: PARAS_KK_EXTRA.
+PARASCC=${PARASCC:-$(command -v parascc)}
+[ -n "$PARASCC" ] || { echo "parascc-kokkos: parascc not in PATH" >&2; exit 2; }
+PREFIX=$(cd "$(dirname "$(readlink -f "$PARASCC")")/.." && pwd)
+args=(); skip=0; compile=0
+for a in "$@"; do
+  if [ $skip = 1 ]; then skip=0; continue; fi
+  case "$a" in
+    -fsycl|-fsycl-*|-fno-sycl-*) ;;
+    -Xsycl-target-backend) skip=1 ;;
+    -Xsycl-target-backend=*) ;;
+    -c) compile=1; args+=("$a") ;;
+    *) args+=("$a") ;;
+  esac
+done
+pre=()
+[ -n "$PARAS_KK_DEVICE" ] && pre+=(-parasdevice "$PARAS_KK_DEVICE")
+[ $compile = 1 ] && [ -z "$PARAS_KK_DEVICE" ] &&
+  pre+=(-include "$PREFIX/include/sycl/paras_kokkos_compat.hpp")
+export PARAS_NO_QUEUE_REWRITE=${PARAS_NO_QUEUE_REWRITE:-1}
+exec "$PARASCC" $PARAS_KK_EXTRA "${pre[@]}" "${args[@]}"
