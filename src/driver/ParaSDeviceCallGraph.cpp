@@ -32,32 +32,34 @@
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/raw_ostream.h"
 
+static bool expansionProduces(clang::FileID expansion,
+                              clang::SourceLocation loc,
+                              const clang::SourceManager &SM) {
+  for (int depth = 0; loc.isMacroID() && depth < 64; ++depth) {
+    if (SM.getFileID(loc) == expansion)
+      return true;
+    loc = SM.getImmediateExpansionRange(loc).getBegin();
+  }
+  return false;
+}
+
 static clang::SourceLocation annotationPoint(clang::SourceLocation begin,
                                              clang::SourceLocation name,
                                              const clang::SourceManager &SM,
-                                             const clang::LangOptions &LO,
+                                             const clang::LangOptions &,
                                              bool &space) {
   space = false;
-  if (begin.isInvalid())
-    return {};
-  if (begin.isFileID())
-    return begin;
-  if (SM.isMacroArgExpansion(begin))
-    return SM.getSpellingLoc(begin);
-  if (!clang::Lexer::isAtStartOfMacroExpansion(begin, SM, LO))
-    return {};
-  if (name.isInvalid() || !(name.isFileID() || SM.isMacroArgExpansion(name)))
-    return {};
-  const clang::SourceLocation nameAt = SM.getExpansionLoc(name);
-  const clang::SourceLocation macroEnd = SM.getExpansionRange(begin).getEnd();
-  if (!SM.isBeforeInTranslationUnit(macroEnd, nameAt))
-    return {};
-  const clang::SourceLocation after =
-      clang::Lexer::getLocForEndOfToken(macroEnd, 0, SM, LO);
-  if (after.isInvalid() || !after.isFileID())
-    return {};
-  space = true;
-  return after;
+  clang::SourceLocation loc = begin;
+  for (int depth = 0; loc.isValid() && loc.isMacroID(); ++depth) {
+    if (depth >= 64)
+      return {};
+    if (expansionProduces(SM.getFileID(loc), name, SM))
+      return SM.getImmediateSpellingLoc(loc);
+    if (SM.isMacroArgExpansion(loc))
+      return {};
+    loc = SM.getImmediateExpansionRange(loc).getBegin();
+  }
+  return loc;
 }
 
 const clang::FunctionDecl *
