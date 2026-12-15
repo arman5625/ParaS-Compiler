@@ -89,7 +89,9 @@ PARAS_HD_REGION_OPEN
 #include "usm_alloc.hpp"
 #include "ext_oneapi.hpp"
 
+#ifndef assert
 #include <cassert>
+#endif
 
 #ifdef PARAS_HD_REGION_OWNER_SYCL_HPP
 PARAS_HD_REGION_CLOSE

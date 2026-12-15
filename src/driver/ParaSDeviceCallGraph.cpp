@@ -27,9 +27,38 @@
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/Basic/SourceManager.h"
+#include "clang/Lex/Lexer.h"
 #include "llvm/ADT/Hashing.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/raw_ostream.h"
+
+static clang::SourceLocation annotationPoint(clang::SourceLocation begin,
+                                             clang::SourceLocation name,
+                                             const clang::SourceManager &SM,
+                                             const clang::LangOptions &LO,
+                                             bool &space) {
+  space = false;
+  if (begin.isInvalid())
+    return {};
+  if (begin.isFileID())
+    return begin;
+  if (SM.isMacroArgExpansion(begin))
+    return SM.getSpellingLoc(begin);
+  if (!clang::Lexer::isAtStartOfMacroExpansion(begin, SM, LO))
+    return {};
+  if (name.isInvalid() || !(name.isFileID() || SM.isMacroArgExpansion(name)))
+    return {};
+  const clang::SourceLocation nameAt = SM.getExpansionLoc(name);
+  const clang::SourceLocation macroEnd = SM.getExpansionRange(begin).getEnd();
+  if (!SM.isBeforeInTranslationUnit(macroEnd, nameAt))
+    return {};
+  const clang::SourceLocation after =
+      clang::Lexer::getLocForEndOfToken(macroEnd, 0, SM, LO);
+  if (after.isInvalid() || !after.isFileID())
+    return {};
+  space = true;
+  return after;
+}
 
 const clang::FunctionDecl *
 ParaSDeviceCallGraph::normalize(const clang::FunctionDecl *FD) const {
@@ -193,7 +222,12 @@ void ParaSDeviceCallGraph::annotate(const clang::FunctionDecl *FD,
           redecl->hasAttr<clang::CUDAGlobalAttr>())
         continue;
 
-      clang::SourceLocation loc = SM.getSpellingLoc(redecl->getInnerLocStart());
+      if (redecl->isImplicit())
+        continue;
+      bool space = false;
+      clang::SourceLocation loc =
+          annotationPoint(redecl->getInnerLocStart(), redecl->getLocation(), SM,
+                          context.getLangOpts(), space);
       if (loc.isInvalid() || loc.isMacroID())
         continue;
       {
@@ -232,7 +266,8 @@ void ParaSDeviceCallGraph::annotate(const clang::FunctionDecl *FD,
           continue;
       }
 
-      if (rewriter.InsertTextBefore(loc, "__host__ __device__ ")) {
+      if (rewriter.InsertTextBefore(loc, space ? " __host__ __device__ "
+                                               : "__host__ __device__ ")) {
         llvm::errs() << "[ParaS] failed to mark device-callable redeclaration: "
                      << redecl->getQualifiedNameAsString() << "\n";
         continue;
@@ -371,7 +406,9 @@ void ParaSDeviceCallGraph::process(const clang::FunctionDecl *FD,
         continue;
       }
 
-    clang::SourceLocation loc = SM.getSpellingLoc(VD->getBeginLoc());
+    bool space = false;
+    clang::SourceLocation loc = annotationPoint(
+        VD->getBeginLoc(), VD->getLocation(), SM, context.getLangOpts(), space);
     if (loc.isInvalid() || loc.isMacroID() || SM.isInSystemHeader(loc) ||
         SM.isInExternCSystemHeader(loc))
       continue;
@@ -387,7 +424,8 @@ void ParaSDeviceCallGraph::process(const clang::FunctionDecl *FD,
     if (rewrittenPrefix.find("__device__") != std::string::npos)
       continue;
 
-    if (rewriter.InsertTextBefore(loc, "__device__ ")) {
+    if (rewriter.InsertTextBefore(loc,
+                                  space ? " __device__ " : "__device__ ")) {
       llvm::errs()
           << "[ParaS] failed to mark static constexpr device variable: "
           << VD->getQualifiedNameAsString() << "\n";
