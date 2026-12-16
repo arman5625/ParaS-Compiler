@@ -12,9 +12,14 @@
 PARASCC=${PARASCC:-$(command -v parascc)}
 [ -n "$PARASCC" ] || { echo "parascc-kokkos: parascc not in PATH" >&2; exit 2; }
 PREFIX=$(cd "$(dirname "$(readlink -f "$PARASCC")")/.." && pwd)
-args=(); skip=0; skip_lang=0; compile=0
+args=(); skip=0; skip_lang=0; skip_isys=0; compile=0
 for a in "$@"; do
   if [ $skip = 1 ]; then skip=0; continue; fi
+    if [ "$skip_isys" = 1 ]; then
+    skip_isys=0
+    case "$a" in /usr/*) args+=(-isystem "$a") ;; *) args+=("-I$a") ;; esac
+    continue
+  fi
   if [ "$skip_lang" = 1 ]; then
     skip_lang=0
     case "$a" in c++|c) continue ;; *) args+=(-x "$a"); continue ;; esac
@@ -24,6 +29,9 @@ for a in "$@"; do
     -Xsycl-target-backend) skip=1 ;;
     -Xsycl-target-backend=*) ;;
     -x) skip_lang=1 ;;
+    -isystem) skip_isys=1 ;;
+    -isystem/usr/*) args+=("$a") ;;
+    -isystem*) args+=("-I${a#-isystem}") ;;
     -xc++|-xc) ;;
     -c) compile=1; args+=("$a") ;;
     *) args+=("$a") ;;

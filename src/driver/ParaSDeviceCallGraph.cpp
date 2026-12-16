@@ -30,6 +30,7 @@
 #include "clang/Lex/Lexer.h"
 #include "llvm/ADT/Hashing.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/Support/raw_ostream.h"
 
 static bool expansionProduces(clang::FileID expansion,
@@ -60,6 +61,44 @@ static clang::SourceLocation annotationPoint(clang::SourceLocation begin,
     loc = SM.getImmediateExpansionRange(loc).getBegin();
   }
   return loc;
+}
+
+static void forEachExplicitInstantiation(
+    const clang::FunctionDecl *FD,
+    llvm::function_ref<void(const clang::FunctionDecl *)> fn) {
+  const clang::FunctionDecl *pattern = FD->getTemplateInstantiationPattern();
+  if (!pattern)
+    return;
+  pattern = pattern->getCanonicalDecl();
+  if (const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(FD)) {
+    const auto *spec = llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(
+        method->getParent());
+    if (!spec)
+      return;
+    const clang::ClassTemplateDecl *CTD = spec->getSpecializedTemplate();
+    if (!CTD)
+      return;
+    for (const clang::ClassTemplateSpecializationDecl *other :
+         CTD->specializations()) {
+      if (other == spec || other->getSpecializationKind() !=
+                               clang::TSK_ExplicitInstantiationDefinition)
+        continue;
+      for (const clang::Decl *member : other->decls()) {
+        const auto *M = llvm::dyn_cast<clang::FunctionDecl>(member);
+        if (!M)
+          continue;
+        const clang::FunctionDecl *mp = M->getTemplateInstantiationPattern();
+        if (mp && mp->getCanonicalDecl() == pattern)
+          fn(M);
+      }
+    }
+    return;
+  }
+  if (const clang::FunctionTemplateDecl *FTD = FD->getPrimaryTemplate())
+    for (const clang::FunctionDecl *other : FTD->specializations())
+      if (other != FD && other->getTemplateSpecializationKind() ==
+                             clang::TSK_ExplicitInstantiationDefinition)
+        fn(other);
 }
 
 const clang::FunctionDecl *
@@ -104,6 +143,11 @@ void ParaSDeviceCallGraph::enqueue(const clang::FunctionDecl *FD) {
   FD = normalize(FD);
   if (!FD)
     return;
+  if (const auto *ctor = llvm::dyn_cast<clang::CXXConstructorDecl>(FD))
+    if (ctor->isInheritingConstructor())
+      if (const clang::CXXConstructorDecl *base =
+              ctor->getInheritedConstructor().getConstructor())
+        enqueue(base);
 
   if (visited.insert(FD).second)
     workList.push_back(FD);
@@ -317,6 +361,8 @@ void ParaSDeviceCallGraph::process(const clang::FunctionDecl *FD,
     return;
 
   annotate(definition, context);
+  forEachExplicitInstantiation(
+      definition, [this](const clang::FunctionDecl *other) { enqueue(other); });
 
   class CalleeVisitor : public clang::RecursiveASTVisitor<CalleeVisitor> {
     ParaSDeviceCallGraph &graph;
