@@ -305,11 +305,13 @@ void ParaSDeviceCallGraph::annotate(const clang::FunctionDecl *FD,
         clang::SourceLocation nameLoc =
             SM.getSpellingLoc(redecl->getLocation());
         if (nameLoc.isValid() && !nameLoc.isMacroID() &&
-            SM.getFileID(nameLoc) == SM.getFileID(loc) &&
-            rewriter.getRewrittenText(
-                        clang::CharSourceRange::getTokenRange(loc, nameLoc))
-                    .find("__device__") != std::string::npos)
-          continue;
+            SM.getFileID(nameLoc) == SM.getFileID(loc)) {
+          std::string prefix = rewriter.getRewrittenText(
+              clang::CharSourceRange::getTokenRange(loc, nameLoc));
+          prefix = prefix.substr(0, prefix.find_first_of(";{}"));
+          if (prefix.find("__device__") != std::string::npos)
+            continue;
+        }
       }
 
       if (rewriter.InsertTextBefore(loc, space ? " __host__ __device__ "

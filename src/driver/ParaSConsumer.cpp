@@ -226,15 +226,32 @@ public:
   bool shouldVisitTemplateInstantiations() const { return true; }
 
   bool VisitFunctionDecl(clang::FunctionDecl *FD) {
-    if (!FD || FD->getTemplateSpecializationKind() !=
-                   clang::TSK_ExplicitInstantiationDefinition)
+
+    if (!FD)
+      return true;
+    const clang::TemplateSpecializationKind kind =
+        FD->getTemplateSpecializationKind();
+    if (kind != clang::TSK_ExplicitInstantiationDefinition &&
+        kind != clang::TSK_ExplicitSpecialization)
       return true;
     if (const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(FD))
-      if (!method->isStatic())
+      if (!method->isStatic() &&
+          (llvm::isa<clang::ClassTemplateSpecializationDecl>(
+               method->getParent()) ||
+           method->getParent()->isDependentContext()))
         return true;
     const clang::FunctionTemplateDecl *FTD = FD->getPrimaryTemplate();
     if (!FTD)
       return true;
+
+    if (kind == clang::TSK_ExplicitSpecialization) {
+      clang::SourceLocation b = SM.getSpellingLoc(FD->getInnerLocStart());
+      clang::SourceLocation n = SM.getSpellingLoc(FD->getLocation());
+      if (b.isValid() && n.isValid() && SM.getFileID(b) == SM.getFileID(n) &&
+          rewriter.getRewrittenText(clang::CharSourceRange::getTokenRange(b, n))
+                  .find("__device__") != std::string::npos)
+        return true;
+    }
     const clang::FunctionDecl *primary = FTD->getTemplatedDecl();
     if (!primary || primary->isConstexpr() || primary->isConsteval() ||
         primary->hasAttr<clang::CUDAHostAttr>() ||
