@@ -253,9 +253,13 @@ public:
         return true;
     }
     const clang::FunctionDecl *primary = FTD->getTemplatedDecl();
+
+    auto written = [](const clang::Attr *attr) {
+      return attr && !attr->isImplicit();
+    };
     if (!primary || primary->isConstexpr() || primary->isConsteval() ||
-        primary->hasAttr<clang::CUDAHostAttr>() ||
-        primary->hasAttr<clang::CUDADeviceAttr>() ||
+        written(primary->getAttr<clang::CUDAHostAttr>()) ||
+        written(primary->getAttr<clang::CUDADeviceAttr>()) ||
         primary->hasAttr<clang::CUDAGlobalAttr>())
       return true;
     if (!done.insert(primary->getCanonicalDecl()).second)

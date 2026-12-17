@@ -89,7 +89,7 @@ PARAS_HD_REGION_OPEN
 #include "usm_alloc.hpp"
 #include "ext_oneapi.hpp"
 
-#ifndef assert
+#if !defined(__CUDA__) && !defined(__HIP__)
 #include <cassert>
 #endif
 
