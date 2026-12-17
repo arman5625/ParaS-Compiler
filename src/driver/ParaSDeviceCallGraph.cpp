@@ -31,6 +31,7 @@
 #include "llvm/ADT/Hashing.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/Support/raw_ostream.h"
 
 static bool expansionProduces(clang::FileID expansion,
@@ -61,6 +62,43 @@ static clang::SourceLocation annotationPoint(clang::SourceLocation begin,
     loc = SM.getImmediateExpansionRange(loc).getBegin();
   }
   return loc;
+}
+
+static void forEachAssignmentOperatorOf(
+    const clang::CXXRecordDecl *record,
+    llvm::function_ref<void(const clang::FunctionDecl *)> fn,
+    llvm::SmallPtrSetImpl<const clang::CXXRecordDecl *> &seen) {
+  if (!record || !record->hasDefinition())
+    return;
+  record = record->getDefinition();
+  if (!seen.insert(record).second)
+    return;
+  auto follow = [&](clang::QualType type) {
+    const clang::Type *t = type.getTypePtrOrNull();
+    if (!t)
+      return;
+    const clang::CXXRecordDecl *rd =
+        t->getBaseElementTypeUnsafe()->getAsCXXRecordDecl();
+    if (!rd || !rd->hasDefinition())
+      return;
+    rd = rd->getDefinition();
+    for (const clang::CXXMethodDecl *m : rd->methods()) {
+      if (!(m->isCopyAssignmentOperator() || m->isMoveAssignmentOperator()) ||
+          m->isDeleted() || !m->isUserProvided())
+        continue;
+      if (m->hasBody())
+        fn(m);
+      else if (const clang::FunctionDecl *pattern =
+                   m->getTemplateInstantiationPattern())
+        fn(pattern);
+    }
+
+    forEachAssignmentOperatorOf(rd, fn, seen);
+  };
+  for (const clang::CXXBaseSpecifier &base : record->bases())
+    follow(base.getType());
+  for (const clang::FieldDecl *field : record->fields())
+    follow(field->getType());
 }
 
 static void forEachExplicitInstantiation(
@@ -144,10 +182,15 @@ void ParaSDeviceCallGraph::enqueue(const clang::FunctionDecl *FD) {
   if (!FD)
     return;
   if (const auto *ctor = llvm::dyn_cast<clang::CXXConstructorDecl>(FD))
-    if (ctor->isInheritingConstructor())
+    if (ctor->isInheritingConstructor()) {
       if (const clang::CXXConstructorDecl *base =
               ctor->getInheritedConstructor().getConstructor())
         enqueue(base);
+      llvm::SmallPtrSet<const clang::CXXRecordDecl *, 16> seen;
+      forEachAssignmentOperatorOf(
+          ctor->getParent(),
+          [this](const clang::FunctionDecl *op) { enqueue(op); }, seen);
+    }
 
   if (visited.insert(FD).second)
     workList.push_back(FD);
